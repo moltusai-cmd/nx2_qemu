@@ -1,0 +1,64 @@
+diff --git a/hw/arm/virt.c b/hw/arm/virt.c
+index 1a381e9..d9fcd96 100644
+--- a/hw/arm/virt.c
++++ b/hw/arm/virt.c
+@@ -181,6 +181,8 @@ static const MemMapEntry base_memmap[] = {
+     [VIRT_NVDIMM_ACPI] =        { 0x09090000, NVDIMM_ACPI_IO_LEN},
+     [VIRT_PVTIME] =             { 0x090a0000, 0x00010000 },
+     [VIRT_SECURE_GPIO] =        { 0x090b0000, 0x00001000 },
++    [VIRT_NX2_GPU_BRIDGE] =     { 0x090c0000, 0x00010000 },
++    [VIRT_NX2_SAVE_BRIDGE] =    { 0x090d0000, 0x00010000 },
+     [VIRT_MMIO] =               { 0x0a000000, 0x00000200 },
+     /* ...repeating for a total of NUM_VIRTIO_TRANSPORTS, each of that size */
+     [VIRT_PLATFORM_BUS] =       { 0x0c000000, 0x02000000 },
+@@ -2411,6 +2413,11 @@ static void machvirt_init(MachineState *machine)
+         create_gpio_devices(vms, VIRT_SECURE_GPIO, secure_sysmem);
+     }
+ 
++    sysbus_create_simple("nx2-gpu-bridge",
++                         vms->memmap[VIRT_NX2_GPU_BRIDGE].base, NULL);
++    sysbus_create_simple("nx2-save-bridge",
++                         vms->memmap[VIRT_NX2_SAVE_BRIDGE].base, NULL);
++
+      /* connect powerdown request */
+      vms->powerdown_notifier.notify = virt_powerdown_req;
+      qemu_register_powerdown_notifier(&vms->powerdown_notifier);
+diff --git a/hw/misc/meson.build b/hw/misc/meson.build
+index ebcac8b..bb788b6 100644
+--- a/hw/misc/meson.build
++++ b/hw/misc/meson.build
+@@ -151,6 +151,7 @@ specific_ss.add(when: 'CONFIG_MIPS_CPS', if_true: files('mips_cmgcr.c', 'mips_cp
+ specific_ss.add(when: 'CONFIG_MIPS_ITU', if_true: files('mips_itu.c'))
+ 
+ system_ss.add(when: 'CONFIG_SBSA_REF', if_true: files('sbsa_ec.c'))
++system_ss.add(when: 'CONFIG_ARM_VIRT', if_true: files('nx2_gpu_bridge.c', 'nx2_save_bridge.c'))
+ 
+ # HPPA devices
+ system_ss.add(when: 'CONFIG_LASI', if_true: files('lasi.c'))
+diff --git a/include/hw/arm/virt.h b/include/hw/arm/virt.h
+index aca4f80..370e8c0 100644
+--- a/include/hw/arm/virt.h
++++ b/include/hw/arm/virt.h
+@@ -79,6 +79,8 @@ enum {
+     VIRT_ACPI_GED,
+     VIRT_NVDIMM_ACPI,
+     VIRT_PVTIME,
++    VIRT_NX2_GPU_BRIDGE,
++    VIRT_NX2_SAVE_BRIDGE,
+     VIRT_LOWMEMMAP_LAST,
+ };
+ 
+diff --git a/target/arm/tcg/translate-a64.c b/target/arm/tcg/translate-a64.c
+index b2851ea..cd02048 100644
+--- a/target/arm/tcg/translate-a64.c
++++ b/target/arm/tcg/translate-a64.c
+@@ -1650,8 +1650,8 @@ static bool trans_BRA(DisasContext *s, arg_bra *a)
+         return false;
+     }
+     dst = auth_branch_target(s, cpu_reg(s,a->rn), cpu_reg_sp(s, a->rm), !a->m);
+-    gen_a64_set_pc(s, dst);
+     set_btype_for_br(s, a->rn);
++    gen_a64_set_pc(s, dst);
+     s->base.is_jmp = DISAS_JUMP;
+     return true;
+ }

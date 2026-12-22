@@ -1,0 +1,29 @@
+# External dependencies and user firmware dumps (never commit these)
+third_party/
+dump/
+boot_cache/
+savedata/
+shots/
+
+# Build artifacts
+hle/build/
+hle/*/build/
+dumpers/*/build/
+gpu_host/nx2_gpu_host
+*.o
+*.d
+*.elf
+*.kip
+*.nro
+*.nacp
+*.map
+*.bin
+*.romfs
+*.nca
+*.npdm
+*.nso
+*.keys
+*.ppm
+*.log
+__pycache__/
+*.pyc

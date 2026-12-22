@@ -1,0 +1,848 @@
+diff --git a/libraries/config/common.mk b/libraries/config/common.mk
+index 7ef3708..57f21f9 100644
+--- a/libraries/config/common.mk
++++ b/libraries/config/common.mk
+@@ -64,11 +64,11 @@ export ATMOSPHERE_SUB_ARCH_NAME := armv8a
+ 
+ export ATMOSPHERE_CPU_EXTENSIONS := arm_crypto_extension aarch64_crypto_extension
+ 
+-export ATMOSPHERE_BOOT_CPU := arm7tdmi
+-export ATMOSPHERE_BOOT_ARCH_NAME     := arm
++export ATMOSPHERE_BOOT_CPU := arm-cortex-a57
++export ATMOSPHERE_BOOT_ARCH_NAME     := arm64
+ export ATMOSPHERE_BOOT_BOARD_NAME    := nintendo_nx
+ export ATMOSPHERE_BOOT_OS_NAME       := horizon
+-export ATMOSPHERE_BOOT_SUB_ARCH_NAME := armv4t
++export ATMOSPHERE_BOOT_SUB_ARCH_NAME := armv8a
+ else ifeq ($(ATMOSPHERE_CPU),arm7tdmi)
+ export ATMOSPHERE_ARCH_DIR   := arm
+ export ATMOSPHERE_BOARD_DIR  := nintendo/nx_bpmp
+diff --git a/libraries/libmesosphere/include/mesosphere/arch/arm64/kern_cpu.hpp b/libraries/libmesosphere/include/mesosphere/arch/arm64/kern_cpu.hpp
+index 9f0494e..e312c7a 100644
+--- a/libraries/libmesosphere/include/mesosphere/arch/arm64/kern_cpu.hpp
++++ b/libraries/libmesosphere/include/mesosphere/arch/arm64/kern_cpu.hpp
+@@ -31,7 +31,7 @@ namespace ams::kern::arch::arm64::cpu {
+ #if defined(ATMOSPHERE_BOARD_NINTENDO_NX)
+     constexpr inline size_t NumCores = 4;
+ #elif defined(ATMOSPHERE_BOARD_QEMU_VIRT)
+-    constexpr inline size_t NumCores = 4;
++    constexpr inline size_t NumCores = 8;
+ #else
+     #error "Unknown Board for cpu::NumCores"
+ #endif
+diff --git a/libraries/libmesosphere/include/mesosphere/board/qemu/virt/kern_cpu_map.hpp b/libraries/libmesosphere/include/mesosphere/board/qemu/virt/kern_cpu_map.hpp
+index ec33354..a0895b1 100644
+--- a/libraries/libmesosphere/include/mesosphere/board/qemu/virt/kern_cpu_map.hpp
++++ b/libraries/libmesosphere/include/mesosphere/board/qemu/virt/kern_cpu_map.hpp
+@@ -20,14 +20,14 @@ namespace ams::kern::board::qemu::virt::impl::cpu {
+ 
+     /* Virtual to Physical core map. */
+     constexpr inline const s32 VirtualToPhysicalCoreMap[BITSIZEOF(u64)] = {
+-        0, 1, 2, 3, 0, 0, 0, 0,
++        0, 1, 2, 3, 4, 5, 6, 7,
+         0, 0, 0, 0, 0, 0, 0, 0,
+         0, 0, 0, 0, 0, 0, 0, 0,
+         0, 0, 0, 0, 0, 0, 0, 0,
+         0, 0, 0, 0, 0, 0, 0, 0,
+         0, 0, 0, 0, 0, 0, 0, 0,
+         0, 0, 0, 0, 0, 0, 0, 0,
+-        0, 0, 0, 0, 0, 0, 0, 3,
++        0, 0, 0, 0, 0, 0, 0, 7,
+     };
+ 
+ }
+diff --git a/libraries/libmesosphere/include/mesosphere/board/qemu/virt/kern_k_memory_layout.hpp b/libraries/libmesosphere/include/mesosphere/board/qemu/virt/kern_k_memory_layout.hpp
+index b18ec45..3b1675e 100644
+--- a/libraries/libmesosphere/include/mesosphere/board/qemu/virt/kern_k_memory_layout.hpp
++++ b/libraries/libmesosphere/include/mesosphere/board/qemu/virt/kern_k_memory_layout.hpp
+@@ -24,4 +24,8 @@ namespace ams::kern {
+     constexpr inline size_t MainMemorySize    = 4_GB;
+     constexpr inline size_t MainMemorySizeMax = 8_GB;
+ 
++    constexpr inline u32 MinimumMemoryManagerAlignmentShifts[] = {
++        0, 0, 0, 0
++    };
++
+ }
+diff --git a/libraries/libmesosphere/include/mesosphere/kern_debug_log.hpp b/libraries/libmesosphere/include/mesosphere/kern_debug_log.hpp
+index 51b8359..7d0dbf3 100644
+--- a/libraries/libmesosphere/include/mesosphere/kern_debug_log.hpp
++++ b/libraries/libmesosphere/include/mesosphere/kern_debug_log.hpp
+@@ -44,7 +44,7 @@ namespace ams::kern {
+     #ifdef ATMOSPHERE_BOARD_NINTENDO_NX
+         #define MESOSPHERE_DEBUG_LOG_USE_UART
+     #elif defined(ATMOSPHERE_BOARD_QEMU_VIRT)
+-        #define MESOSPHERE_DEBUG_LOG_USE_SEMIHOSTING
++        #define MESOSPHERE_DEBUG_LOG_USE_UART
+     #else
+         #error "Unknown board for Default Debug Log Source"
+     #endif
+diff --git a/libraries/libmesosphere/source/arch/arm64/kern_exception_handlers.cpp b/libraries/libmesosphere/source/arch/arm64/kern_exception_handlers.cpp
+index bfa6165..874f354 100644
+--- a/libraries/libmesosphere/source/arch/arm64/kern_exception_handlers.cpp
++++ b/libraries/libmesosphere/source/arch/arm64/kern_exception_handlers.cpp
+@@ -132,6 +132,12 @@ namespace ams::kern::arch::arm64 {
+             }
+ 
+             KProcess &cur_process = GetCurrentProcess();
++            MESOSPHERE_LOG("[nx2-exc] pid=%llu name=%s ec=%lx esr=%lx far=%lx pc=%lx sp=%lx x30=%lx\n",
++                    static_cast<unsigned long long>(cur_process.GetId()), cur_process.GetName(),
++                    static_cast<unsigned long>((esr >> 26) & 0x3F),
++                    static_cast<unsigned long>(esr), static_cast<unsigned long>(far),
++                    static_cast<unsigned long>(context->pc), static_cast<unsigned long>(context->sp),
++                    static_cast<unsigned long>(context->x[30]));
+             bool should_process_user_exception = KTargetSystem::IsUserExceptionHandlersEnabled();
+ 
+             /* In the event that we return from this exception, we want SPSR.SS set so that we advance an instruction if single-stepping. */
+@@ -209,7 +215,9 @@ namespace ams::kern::arch::arm64 {
+                             break;
+                         case EsrEc_Svc32:
+                         case EsrEc_Svc64:
++                        {
+                             type = ams::svc::ExceptionType_InvalidSystemCall;
++                        }
+                             break;
+                         case EsrEc_SErrorInterrupt:
+                             type = ams::svc::ExceptionType_MemorySystemError;
+@@ -417,6 +425,10 @@ namespace ams::kern::arch::arm64 {
+             info.info32 = static_cast<const ams::svc::aarch32::ProcessLocalRegion *>(cur_process.GetProcessLocalRegionHeapAddress())->exception_info;
+         }
+ 
++        /* Capture debug params for diagnostics. */
++        uintptr_t dbg_far = 0, dbg_esr = 0;
++        (void)dbg_far; (void)dbg_esr;
++
+         /* Try to leave the user exception. */
+         if (cur_process.LeaveUserException()) {
+             /* Process that we're leaving a usermode exception on the current thread. */
+@@ -451,6 +463,8 @@ namespace ams::kern::arch::arm64 {
+                 /* Restore the debug params for the exception. */
+                 uintptr_t far, esr, data;
+                 GetCurrentThread().RestoreDebugParams(std::addressof(far), std::addressof(esr), std::addressof(data));
++                dbg_far = far;
++                dbg_esr = esr;
+ 
+                 /* Pre-process exception registers as needed. */
+                 const u64 ec = (esr >> 26) & 0x3F;
+@@ -545,6 +559,17 @@ namespace ams::kern::arch::arm64 {
+         }
+ 
+         /* Print that an exception occurred. */
++        #if defined(MESOSPHERE_BUILD_FOR_DEBUGGING)
++        MESOSPHERE_RELEASE_LOG("ReturnFromException fail proc=%s pid=%llu rc=0x%x esr=0x%lx far=0x%lx pc=0x%lx\n",
++                               cur_process.GetName(),
++                               static_cast<unsigned long long>(cur_process.GetId()),
++                               user_result.GetValue(),
++                               static_cast<unsigned long>(dbg_esr),
++                               static_cast<unsigned long>(dbg_far),
++                               static_cast<unsigned long>(e_ctx->pc));
++        KDebug::PrintRegister();
++        KDebug::PrintBacktrace();
++        #endif
+         MESOSPHERE_EXCEPTION_LOG("Exception occurred. ");
+ 
+         /* Exit the current process. */
+diff --git a/libraries/libmesosphere/source/arch/arm64/kern_k_interrupt_manager.cpp b/libraries/libmesosphere/source/arch/arm64/kern_k_interrupt_manager.cpp
+index af8e607..a501f22 100644
+--- a/libraries/libmesosphere/source/arch/arm64/kern_k_interrupt_manager.cpp
++++ b/libraries/libmesosphere/source/arch/arm64/kern_k_interrupt_manager.cpp
+@@ -119,6 +119,23 @@ namespace ams::kern::arch::arm64 {
+             return false;
+         }
+ 
++        /* NX2 diagnosis: sample the interrupted user context of the library
++         * applet to locate its syscall-free busy loop. */
++        static s32 s_sample_count = 0;
++        extern char __bin_start__[] __asm__("__bin_start__");
++        if (s_sample_count < 4000) {
++            KThread *cur = GetCurrentThreadPointer();
++            KProcess *proc = cur->GetOwnerProcess();
++            if (proc != nullptr && proc->GetProcessId() == 83) {
++                s_sample_count++;
++                MESOSPHERE_LOG("[nx2-trace] ISAMP tid=%llu elr=%lx off=%lx spsr=%lx\n",
++                        static_cast<unsigned long long>(cur->GetThreadId()),
++                        static_cast<unsigned long>(cpu::GetElrEl1()),
++                        static_cast<unsigned long>(cpu::GetElrEl1() - static_cast<unsigned long>(reinterpret_cast<u64>(__bin_start__))),
++                        static_cast<unsigned long>(cpu::GetSpsrEl1()));
++            }
++        }
++
+         KInterruptTask *task = nullptr;
+         if (KInterruptController::IsLocal(irq)) {
+             /* Get local interrupt entry. */
+diff --git a/libraries/libmesosphere/source/arch/arm64/svc/kern_svc_tables.cpp b/libraries/libmesosphere/source/arch/arm64/svc/kern_svc_tables.cpp
+index cfc0cb7..919fd65 100644
+--- a/libraries/libmesosphere/source/arch/arm64/svc/kern_svc_tables.cpp
++++ b/libraries/libmesosphere/source/arch/arm64/svc/kern_svc_tables.cpp
+@@ -17,6 +17,8 @@
+ #include <mesosphere/kern_debug_log.hpp>
+ #endif
+ 
++#include <mesosphere.hpp>
++
+ #include <mesosphere/svc/kern_svc_tables.hpp>
+ #include <vapours/svc/svc_codegen.hpp>
+ 
+diff --git a/libraries/libmesosphere/source/kern_debug_log_impl.board.qemu_virt.cpp b/libraries/libmesosphere/source/kern_debug_log_impl.board.qemu_virt.cpp
+index a71b904..ecc85fa 100644
+--- a/libraries/libmesosphere/source/kern_debug_log_impl.board.qemu_virt.cpp
++++ b/libraries/libmesosphere/source/kern_debug_log_impl.board.qemu_virt.cpp
+@@ -18,19 +18,41 @@
+ 
+ namespace ams::kern {
+ 
+-#if defined(MESOSPHERE_DEBUG_LOG_USE_SEMIHOSTING)
++#if defined(MESOSPHERE_DEBUG_LOG_USE_UART)
++
++    namespace {
++
++        KVirtualAddress g_uart_address = 0;
++
++    }
+ 
+     bool KDebugLogImpl::Initialize() {
+-        return true;
++        const KMemoryRegion *uart_region = KMemoryLayout::GetPhysicalMemoryRegionTree().FindFirstDerived(KMemoryRegionType_Uart);
++        if (uart_region == nullptr) {
++            return false;
++        }
++        g_uart_address = uart_region->GetPairAddress();
++        return g_uart_address != Null<KVirtualAddress>;
+     }
+ 
+     void KDebugLogImpl::PutChar(char c) {
+-        /* TODO */
+-        AMS_UNUSED(c);
++        if (g_uart_address != Null<KVirtualAddress>) {
++            volatile u32 *pl011 = GetPointer<volatile u32>(g_uart_address);
++            while ((pl011[6] & 0x20U) != 0) {
++                cpu::Yield();
++            }
++            pl011[0] = static_cast<u8>(c);
++            cpu::DataSynchronizationBarrier();
++        }
+     }
+ 
+     void KDebugLogImpl::Flush() {
+-        /* ... */
++        if (g_uart_address != Null<KVirtualAddress>) {
++            volatile u32 *pl011 = GetPointer<volatile u32>(g_uart_address);
++            while ((pl011[6] & 0x08U) != 0) {
++                cpu::Yield();
++            }
++        }
+     }
+ 
+     void KDebugLogImpl::Save() {
+diff --git a/libraries/libmesosphere/source/kern_k_debug_base.cpp b/libraries/libmesosphere/source/kern_k_debug_base.cpp
+index 3e71fde..0137904 100644
+--- a/libraries/libmesosphere/source/kern_k_debug_base.cpp
++++ b/libraries/libmesosphere/source/kern_k_debug_base.cpp
+@@ -940,14 +940,10 @@ namespace ams::kern {
+                             break;
+                         case ams::svc::DebugException_DebuggerBreak:
+                             {
+-                                /* TODO: How does this work with non-4 cpu count? */
+-                                static_assert(cpu::NumCores <= 4);
+-
+                                 MESOSPHERE_ASSERT(info->info.exception.exception_data_count == cpu::NumCores);
+-                                out->info.exception.specific.debugger_break.active_thread_ids[0] = info->info.exception.exception_data[0];
+-                                out->info.exception.specific.debugger_break.active_thread_ids[1] = info->info.exception.exception_data[1];
+-                                out->info.exception.specific.debugger_break.active_thread_ids[2] = info->info.exception.exception_data[2];
+-                                out->info.exception.specific.debugger_break.active_thread_ids[3] = info->info.exception.exception_data[3];
++                                for (size_t i = 0; i < std::min<size_t>(4, cpu::NumCores); ++i) {
++                                    out->info.exception.specific.debugger_break.active_thread_ids[i] = info->info.exception.exception_data[i];
++                                }
+                             }
+                             break;
+                         case ams::svc::DebugException_UndefinedSystemCall:
+diff --git a/libraries/libmesosphere/source/kern_k_io_pool.cpp b/libraries/libmesosphere/source/kern_k_io_pool.cpp
+index 869d8ae..71151b6 100644
+--- a/libraries/libmesosphere/source/kern_k_io_pool.cpp
++++ b/libraries/libmesosphere/source/kern_k_io_pool.cpp
+@@ -19,8 +19,10 @@ namespace ams::kern {
+ 
+     namespace {
+ 
++        #if !defined(AMS_SVC_IO_POOL_NOT_SUPPORTED)
+         constinit KLightLock g_io_pool_lock;
+         constinit bool g_pool_used[ams::svc::IoPoolType_Count];
++        #endif
+ 
+         struct IoRegionExtents {
+             KPhysicalAddress address;
+@@ -64,6 +66,10 @@ namespace ams::kern {
+     Result KIoPool::Initialize(ams::svc::IoPoolType pool_type) {
+         MESOSPHERE_ASSERT_THIS();
+ 
++        #if defined(AMS_SVC_IO_POOL_NOT_SUPPORTED)
++        MESOSPHERE_UNUSED(pool_type);
++        R_THROW(svc::ResultNotImplemented());
++        #else
+         /* Register the pool type. */
+         {
+             /* Lock the pool used table. */
+@@ -81,11 +87,13 @@ namespace ams::kern {
+         m_is_initialized = true;
+ 
+         R_SUCCEED();
++        #endif
+     }
+ 
+     void KIoPool::Finalize() {
+         MESOSPHERE_ASSERT_THIS();
+ 
++        #if !defined(AMS_SVC_IO_POOL_NOT_SUPPORTED)
+         /* Lock the pool used table. */
+         KScopedLightLock lk(g_io_pool_lock);
+ 
+@@ -94,6 +102,7 @@ namespace ams::kern {
+ 
+         /* Set the pool as unused. */
+         g_pool_used[m_pool_type] = false;
++        #endif
+     }
+ 
+     Result KIoPool::AddIoRegion(KIoRegion *new_region) {
+diff --git a/libraries/libmesosphere/source/kern_k_light_server_session.cpp b/libraries/libmesosphere/source/kern_k_light_server_session.cpp
+index 7c83f3b..0862bf4 100644
+--- a/libraries/libmesosphere/source/kern_k_light_server_session.cpp
++++ b/libraries/libmesosphere/source/kern_k_light_server_session.cpp
+@@ -92,6 +92,16 @@ namespace ams::kern {
+     Result KLightServerSession::OnRequest(KThread *request_thread) {
+         MESOSPHERE_ASSERT_THIS();
+ 
++        /* NX2 diagnosis: light-IPC client round trips. */
++        static s32 s_lreq_count = 0;
++        if (s_lreq_count < 3000) {
++            const uint64_t pid = GetCurrentProcess().GetProcessId();
++            if (pid == 83 || pid == 86) {
++                s_lreq_count++;
++                MESOSPHERE_LOG("[nx2-trace] LREQ pid=%llu sess=%p\n", static_cast<unsigned long long>(pid), (void*)this);
++            }
++        }
++
+         ThreadQueueImplForKLightServerSessionRequest wait_queue(std::addressof(m_request_list));
+ 
+         /* Send the request. */
+@@ -126,6 +136,16 @@ namespace ams::kern {
+     Result KLightServerSession::ReplyAndReceive(u32 *data) {
+         MESOSPHERE_ASSERT_THIS();
+ 
++        /* NX2 diagnosis: light-IPC server side. */
++        static s32 s_lrar_count = 0;
++        if (s_lrar_count < 3000) {
++            const uint64_t pid = GetCurrentProcess().GetProcessId();
++            if (pid == 83 || pid == 86) {
++                s_lrar_count++;
++                MESOSPHERE_LOG("[nx2-trace] LRAR pid=%llu sess=%p hdr=%x curreq=%d\n", static_cast<unsigned long long>(pid), (void*)this, data[0], m_current_request != nullptr ? 1 : 0);
++            }
++        }
++
+         /* Set the server context. */
+         GetCurrentThread().SetLightSessionData(data);
+ 
+diff --git a/libraries/libmesosphere/source/kern_k_memory_layout.board.qemu_virt.cpp b/libraries/libmesosphere/source/kern_k_memory_layout.board.qemu_virt.cpp
+index 5637a77..79845d8 100644
+--- a/libraries/libmesosphere/source/kern_k_memory_layout.board.qemu_virt.cpp
++++ b/libraries/libmesosphere/source/kern_k_memory_layout.board.qemu_virt.cpp
+@@ -43,6 +43,7 @@ namespace ams::kern {
+         void SetupDevicePhysicalMemoryRegions() {
+             MESOSPHERE_INIT_ABORT_UNLESS(KMemoryLayout::GetPhysicalMemoryRegionTree().Insert(0x08000000, 0x10000,  GetMemoryRegionType(KMemoryRegionType_InterruptDistributor,  KMemoryRegionAttr_ShouldKernelMap)));
+             MESOSPHERE_INIT_ABORT_UNLESS(KMemoryLayout::GetPhysicalMemoryRegionTree().Insert(0x08010000, 0x10000,  GetMemoryRegionType(KMemoryRegionType_InterruptCpuInterface, KMemoryRegionAttr_ShouldKernelMap)));
++            MESOSPHERE_INIT_ABORT_UNLESS(KMemoryLayout::GetPhysicalMemoryRegionTree().Insert(0x09000000, 0x1000,   GetMemoryRegionType(KMemoryRegionType_Uart,                  KMemoryRegionAttr_ShouldKernelMap)));
+         }
+ 
+         void SetupDramPhysicalMemoryRegions() {
+diff --git a/libraries/libmesosphere/source/kern_k_scheduler.cpp b/libraries/libmesosphere/source/kern_k_scheduler.cpp
+index e39eab8..c231a99 100644
+--- a/libraries/libmesosphere/source/kern_k_scheduler.cpp
++++ b/libraries/libmesosphere/source/kern_k_scheduler.cpp
+@@ -294,6 +294,34 @@ namespace ams::kern {
+     void KScheduler::OnThreadStateChanged(KThread *thread, KThread::ThreadState old_state) {
+         MESOSPHERE_ASSERT(IsSchedulerLockedByCurrentThread());
+ 
++        /* NX2 diagnosis: full state-transition log for the library applet. */
++        static s32 s_state_count = 0;
++        if (s_state_count < 4000) {
++            KProcess *proc = thread->GetOwnerProcess();
++            if (proc != nullptr && proc->GetProcessId() == 83) {
++                s_state_count++;
++                MESOSPHERE_LOG("[nx2-trace] TSTATE tid=%llu old=%x cur=%x\n",
++                        static_cast<unsigned long long>(thread->GetThreadId()),
++                        static_cast<unsigned>(old_state), static_cast<unsigned>(thread->GetRawState()));
++                if (old_state == KThread::ThreadState_Runnable &&
++                        thread == GetCurrentThreadPointer() && thread->GetRawState() == KThread::ThreadState_Waiting) {
++                    /* Who blocked us: unwind the kernel call chain. */
++                    extern char __bin_start__[] __asm__("__bin_start__");
++                    const u64 base = reinterpret_cast<u64>(__bin_start__);
++                    u64 fp;
++                    __asm__ __volatile__("mov %0, x29" : "=r"(fp));
++                    u64 ra[4] = {0, 0, 0, 0};
++                    for (int f = 0; f < 4 && fp >= base && fp < base + 0x400000; f++) {
++                        ra[f] = reinterpret_cast<u64 *>(fp)[1] - base;
++                        fp = reinterpret_cast<u64 *>(fp)[0];
++                    }
++                    MESOSPHERE_LOG("[nx2-trace] BLKOFF o0=%lx o1=%lx o2=%lx o3=%lx\n",
++                            static_cast<unsigned long>(ra[0]), static_cast<unsigned long>(ra[1]),
++                            static_cast<unsigned long>(ra[2]), static_cast<unsigned long>(ra[3]));
++                }
++            }
++        }
++
+         /* Check if the state has changed, because if it hasn't there's nothing to do. */
+         const KThread::ThreadState cur_state = thread->GetRawState();
+         if (cur_state == old_state) {
+diff --git a/libraries/libmesosphere/source/kern_k_thread.cpp b/libraries/libmesosphere/source/kern_k_thread.cpp
+index b2ec763..a3776ab 100644
+--- a/libraries/libmesosphere/source/kern_k_thread.cpp
++++ b/libraries/libmesosphere/source/kern_k_thread.cpp
+@@ -1335,6 +1335,14 @@ namespace ams::kern {
+ 
+         MESOSPHERE_ASSERT(this == GetCurrentThreadPointer());
+ 
++        /* NX2 diagnosis: log thread exits (svc or natural return). */
++        static s32 s_exit_trace_count = 0;
++        if (s_exit_trace_count < 2000) {
++            s_exit_trace_count++;
++            MESOSPHERE_LOG("[nx2-trace] THEXIT pid=%llu tid=%llu\n",
++                    m_parent ? static_cast<unsigned long long>(m_parent->GetProcessId()) : 0ull,
++                    static_cast<unsigned long long>(GetThreadId()));
++        }
+         /* Call the debug callback. */
+         KDebug::OnExitThread(this);
+ 
+diff --git a/libraries/libmesosphere/source/svc/kern_svc_address_arbiter.cpp b/libraries/libmesosphere/source/svc/kern_svc_address_arbiter.cpp
+index 939c291..15c8f83 100644
+--- a/libraries/libmesosphere/source/svc/kern_svc_address_arbiter.cpp
++++ b/libraries/libmesosphere/source/svc/kern_svc_address_arbiter.cpp
+@@ -51,6 +51,17 @@ namespace ams::kern::svc {
+         }
+ 
+         Result WaitForAddress(uintptr_t address, ams::svc::ArbitrationType arb_type, int64_t value, int64_t timeout_ns) {
++            /* NX2 diagnosis: futex-style waits from library applets. */
++            static s32 s_futex_count = 0;
++            {
++                const uint64_t pid = GetCurrentProcess().GetProcessId();
++                if (s_futex_count < 600 && (pid == 83 || pid == 86)) {
++                    s_futex_count++;
++                    MESOSPHERE_LOG("[nx2-trace] FUTEX pid=%llu addr=%lx type=%d val=%lld to=%lld\n",
++                            static_cast<unsigned long long>(pid), static_cast<unsigned long>(address),
++                            static_cast<int>(arb_type), static_cast<long long>(value), static_cast<long long>(timeout_ns));
++                }
++            }
+             /* Validate input. */
+             R_UNLESS(AMS_LIKELY(IsValidAddress(address)),           svc::ResultInvalidCurrentMemory());
+             if (arb_type == ams::svc::ArbitrationType_WaitIfEqual64) {
+diff --git a/libraries/libmesosphere/source/svc/kern_svc_condition_variable.cpp b/libraries/libmesosphere/source/svc/kern_svc_condition_variable.cpp
+index aebe884..c2f475a 100644
+--- a/libraries/libmesosphere/source/svc/kern_svc_condition_variable.cpp
++++ b/libraries/libmesosphere/source/svc/kern_svc_condition_variable.cpp
+@@ -28,6 +28,17 @@ namespace ams::kern::svc {
+         }
+ 
+         Result WaitProcessWideKeyAtomic(uintptr_t address, uintptr_t cv_key, uint32_t tag, int64_t timeout_ns) {
++            /* NX2 diagnosis: condition-variable waits from library applets. */
++            static s32 s_cv_count = 0;
++            {
++                const uint64_t pid = GetCurrentProcess().GetProcessId();
++                if (s_cv_count < 600 && (pid == 83 || pid == 86)) {
++                    s_cv_count++;
++                    MESOSPHERE_LOG("[nx2-trace] CVWAIT pid=%llu key=%lx tag=%x to=%lld\n",
++                            static_cast<unsigned long long>(pid), static_cast<unsigned long>(cv_key),
++                            tag, static_cast<long long>(timeout_ns));
++                }
++            }
+             /* Validate input. */
+             R_UNLESS(AMS_LIKELY(IsValidAddress(address)),       svc::ResultInvalidPointer());
+             R_UNLESS(util::IsAligned(address, sizeof(int32_t)), svc::ResultInvalidAddress());
+@@ -53,6 +64,16 @@ namespace ams::kern::svc {
+         }
+ 
+         void SignalProcessWideKey(uintptr_t cv_key, int32_t count) {
++            /* NX2 diagnosis: condition-variable signals from library applets. */
++            static s32 s_cvs_count = 0;
++            {
++                const uint64_t pid = GetCurrentProcess().GetProcessId();
++                if (s_cvs_count < 600 && (pid == 83 || pid == 86)) {
++                    s_cvs_count++;
++                    MESOSPHERE_LOG("[nx2-trace] CVSIG pid=%llu key=%lx n=%d\n",
++                            static_cast<unsigned long long>(pid), static_cast<unsigned long>(cv_key), count);
++                }
++            }
+             /* Signal the condition variable. */
+             return GetCurrentProcess().SignalConditionVariable(util::AlignDown(cv_key, sizeof(u32)), count);
+         }
+diff --git a/libraries/libmesosphere/source/svc/kern_svc_exception.cpp b/libraries/libmesosphere/source/svc/kern_svc_exception.cpp
+index 797b0d9..f615060 100644
+--- a/libraries/libmesosphere/source/svc/kern_svc_exception.cpp
++++ b/libraries/libmesosphere/source/svc/kern_svc_exception.cpp
+@@ -62,6 +62,36 @@ namespace ams::kern::svc {
+             /* Print that break was called. */
+             MESOSPHERE_EXCEPTION_LOG("Break() called. ");
+ 
++            /* NX2 HLE debug: dump the break payload (assert string / crash
++               context) at the client-provided address. Handlers run with the
++               faulting process' page tables, so a direct read is valid. */
++            MESOSPHERE_RELEASE_LOG("break: reason=%d arg=0x%lx size=%zu\n",
++                                   static_cast<s32>(break_reason), address, size);
++            if (address != 0 && size != 0 && size <= 0x400) {
++                static const char hexd[] = "0123456789abcdef";
++                const u8 *p = reinterpret_cast<const u8 *>(address);
++                for (size_t off = 0; off < size; off += 16) {
++                    char line[16 * 3 + 1];
++                    size_t n = (size - off) < 16 ? (size - off) : 16;
++                    size_t li = 0;
++                    for (size_t i = 0; i < n; i++) {
++                        line[li++] = hexd[(p[off + i] >> 4) & 0xF];
++                        line[li++] = hexd[p[off + i] & 0xF];
++                        line[li++] = ' ';
++                    }
++                    line[li] = '\0';
++                    MESOSPHERE_RELEASE_LOG("  +%03zx: %s\n", off, line);
++                }
++                /* ASCII-ish view */
++                char view[0x401];
++                for (size_t off = 0; off < size; off++) {
++                    const u8 c = p[off];
++                    view[off] = (c >= 0x20 && c < 0x7f) ? static_cast<char>(c) : '.';
++                }
++                view[size] = '\0';
++                MESOSPHERE_RELEASE_LOG("break-ascii: %s\n", view);
++            }
++
+             /* Try to enter JIT debug state. */
+             if (GetCurrentProcess().EnterJitDebug(ams::svc::DebugEvent_Exception, ams::svc::DebugException_UserBreak, KDebug::GetProgramCounter(GetCurrentThread()), break_reason, address, size)) {
+                 /* We entered JIT debug, so set the pc to the instruction before the current one and return. */
+diff --git a/libraries/libmesosphere/source/svc/kern_svc_info.cpp b/libraries/libmesosphere/source/svc/kern_svc_info.cpp
+index 8b51c7f..46c1f3f 100644
+--- a/libraries/libmesosphere/source/svc/kern_svc_info.cpp
++++ b/libraries/libmesosphere/source/svc/kern_svc_info.cpp
+@@ -118,6 +118,15 @@ namespace ams::kern::svc {
+                 case ams::svc::InfoType_ShadowStackRegionSize:
+                     *out = process->GetPageTable().GetShadowStackRegionSize();
+                     break;
++                case ams::svc::InfoType_RemoteRegionAddress:
++                case ams::svc::InfoType_RemoteRegionSize:
++                case ams::svc::InfoType_RemoteMemorySize:
++                case ams::svc::InfoType_RemoteMemoryUsageMax:
++                    *out = 0;
++                    break;
++                case ams::svc::InfoType_AllocateAlignment:
++                    *out = PageSize;
++                    break;
+                 MESOSPHERE_UNREACHABLE_DEFAULT_CASE();
+             }
+ 
+@@ -150,6 +159,11 @@ namespace ams::kern::svc {
+                 case ams::svc::InfoType_AddressSpaceSize:
+                 case ams::svc::InfoType_ShadowStackRegionAddress:
+                 case ams::svc::InfoType_ShadowStackRegionSize:
++                case ams::svc::InfoType_RemoteRegionAddress:
++                case ams::svc::InfoType_RemoteRegionSize:
++                case ams::svc::InfoType_RemoteMemorySize:
++                case ams::svc::InfoType_RemoteMemoryUsageMax:
++                case ams::svc::InfoType_AllocateAlignment:
+                     {
+                         /* These info types don't support non-zero subtypes. */
+                         R_UNLESS(info_subtype == 0,  svc::ResultInvalidCombination());
+diff --git a/libraries/libmesosphere/source/svc/kern_svc_memory.cpp b/libraries/libmesosphere/source/svc/kern_svc_memory.cpp
+index 95173a0..d2d8a78 100644
+--- a/libraries/libmesosphere/source/svc/kern_svc_memory.cpp
++++ b/libraries/libmesosphere/source/svc/kern_svc_memory.cpp
+@@ -73,6 +73,34 @@ namespace ams::kern::svc {
+             R_RETURN(page_table.SetMemoryAttribute(address, size, mask, attr));
+         }
+ 
++        Result SetMemoryAttributeEx(uintptr_t address, size_t size, uint32_t mask, uint32_t attr) {
++            /* Validate address / size. */
++            R_UNLESS(util::IsAligned(address, PageSize), svc::ResultInvalidAddress());
++            R_UNLESS(util::IsAligned(size,    PageSize), svc::ResultInvalidSize());
++            R_UNLESS(size > 0,                           svc::ResultInvalidSize());
++            R_UNLESS((address < address + size),         svc::ResultInvalidCurrentMemory());
++
++            /* Switch 2 SVC 0x80: allow bit 0x20 (GPU/native memory attribute) plus standard bits. */
++            constexpr u32 Switch2GpuAttr = 0x20U;
++            constexpr u32 StandardMask   = ams::svc::MemoryAttribute_Uncached | ams::svc::MemoryAttribute_PermissionLocked;
++            constexpr u32 SupportedMask  = StandardMask | Switch2GpuAttr;
++            R_UNLESS((mask | attr) == mask,                          svc::ResultInvalidCombination());
++            R_UNLESS((mask | attr | SupportedMask) == SupportedMask, svc::ResultInvalidCombination());
++
++            /* Validate that the region is in range for the current process. */
++            auto &page_table = GetCurrentProcess().GetPageTable();
++            R_UNLESS(page_table.Contains(address, size), svc::ResultInvalidCurrentMemory());
++
++            /* Forward any standard bits; bit 0x20 is accepted without mutating KMemoryBlock::m_attribute invariants. */
++            const u32 std_mask = mask & StandardMask;
++            if (std_mask != 0) {
++                const u32 std_attr = attr & StandardMask;
++                R_UNLESS((std_mask & ams::svc::MemoryAttribute_PermissionLocked) == (std_attr & ams::svc::MemoryAttribute_PermissionLocked), svc::ResultInvalidCombination());
++                R_RETURN(page_table.SetMemoryAttribute(address, size, std_mask, std_attr));
++            }
++            R_SUCCEED();
++        }
++
+         Result MapMemory(uintptr_t dst_address, uintptr_t src_address, size_t size) {
+             /* Validate that addresses are page aligned. */
+             R_UNLESS(util::IsAligned(dst_address, PageSize), svc::ResultInvalidAddress());
+@@ -133,6 +161,10 @@ namespace ams::kern::svc {
+         R_RETURN(SetMemoryAttribute(address, size, mask, attr));
+     }
+ 
++    Result SetMemoryAttributeEx64(ams::svc::Address address, ams::svc::Size size, uint32_t mask, uint32_t attr) {
++        R_RETURN(SetMemoryAttributeEx(address, size, mask, attr));
++    }
++
+     Result MapMemory64(ams::svc::Address dst_address, ams::svc::Address src_address, ams::svc::Size size) {
+         R_RETURN(MapMemory(dst_address, src_address, size));
+     }
+@@ -151,6 +183,10 @@ namespace ams::kern::svc {
+         R_RETURN(SetMemoryAttribute(address, size, mask, attr));
+     }
+ 
++    Result SetMemoryAttributeEx64From32(ams::svc::Address address, ams::svc::Size size, uint32_t mask, uint32_t attr) {
++        R_RETURN(SetMemoryAttributeEx(address, size, mask, attr));
++    }
++
+     Result MapMemory64From32(ams::svc::Address dst_address, ams::svc::Address src_address, ams::svc::Size size) {
+         R_RETURN(MapMemory(dst_address, src_address, size));
+     }
+diff --git a/libraries/libmesosphere/source/svc/kern_svc_process.cpp b/libraries/libmesosphere/source/svc/kern_svc_process.cpp
+index 83e2dc3..11ffa0e 100644
+--- a/libraries/libmesosphere/source/svc/kern_svc_process.cpp
++++ b/libraries/libmesosphere/source/svc/kern_svc_process.cpp
+@@ -26,6 +26,7 @@ namespace ams::kern::svc {
+         }
+ 
+         void ExitProcess(int64_t exit_tag) {
++            MESOSPHERE_LOG("[nx2-trace] EXIT pid=%llu tag=%lld\n", static_cast<unsigned long long>(GetCurrentProcess().GetProcessId()), static_cast<long long>(exit_tag));
+             const uint32_t intended_kernel_major_version = GetCurrentProcess().GetIntendedKernelMajorVersion();
+             GetCurrentProcess().Exit(intended_kernel_major_version <= 26 ? -1ll : exit_tag);
+             MESOSPHERE_PANIC("Process survived call to exit");
+@@ -334,6 +335,11 @@ namespace ams::kern::svc {
+         }
+ 
+         Result StartProcess(ams::svc::Handle process_handle, int32_t priority, int32_t core_id, uint64_t main_thread_stack_size) {
++            {
++                /* Get the target process for tracing. */
++                KScopedAutoObject trace_process = GetCurrentProcess().GetHandleTable().GetObject<KProcess>(process_handle);
++                if (trace_process.IsNotNull()) { MESOSPHERE_LOG("[nx2] StartProcess(pid=%llu prio=%d core=%d stack=%llx)\n", (unsigned long long)trace_process->GetProcessId(), priority, core_id, (unsigned long long)main_thread_stack_size); }
++            }
+             /* Validate stack size. */
+             const uint64_t aligned_stack_size = util::AlignUp(main_thread_stack_size, Kernel::GetMemoryManager().GetMinimumAlignment(GetCurrentProcess().GetMemoryPool()));
+             R_UNLESS(aligned_stack_size >= main_thread_stack_size,                  svc::ResultOutOfMemory());
+diff --git a/libraries/libmesosphere/source/svc/kern_svc_process_memory.cpp b/libraries/libmesosphere/source/svc/kern_svc_process_memory.cpp
+index 56978b1..9caa8db 100644
+--- a/libraries/libmesosphere/source/svc/kern_svc_process_memory.cpp
++++ b/libraries/libmesosphere/source/svc/kern_svc_process_memory.cpp
+@@ -142,7 +142,7 @@ namespace ams::kern::svc {
+             R_UNLESS(size == static_cast<size_t>(size),                  svc::ResultInvalidCurrentMemory());
+ 
+             /* Get the process from its handle. */
+-            KScopedAutoObject process = GetCurrentProcess().GetHandleTable().GetObjectWithoutPseudoHandle<KProcess>(process_handle);
++            KScopedAutoObject process = GetCurrentProcess().GetHandleTable().GetObject<KProcess>(process_handle);
+             R_UNLESS(process.IsNotNull(), svc::ResultInvalidHandle());
+ 
+             /* Validate that the mapping is in range. */
+@@ -169,7 +169,7 @@ namespace ams::kern::svc {
+             R_UNLESS(size == static_cast<size_t>(size),                  svc::ResultInvalidCurrentMemory());
+ 
+             /* Get the process from its handle. */
+-            KScopedAutoObject process = GetCurrentProcess().GetHandleTable().GetObjectWithoutPseudoHandle<KProcess>(process_handle);
++            KScopedAutoObject process = GetCurrentProcess().GetHandleTable().GetObject<KProcess>(process_handle);
+             R_UNLESS(process.IsNotNull(), svc::ResultInvalidHandle());
+ 
+             /* Validate that the mapping is in range. */
+diff --git a/libraries/libmesosphere/source/svc/kern_svc_synchronization.cpp b/libraries/libmesosphere/source/svc/kern_svc_synchronization.cpp
+index ae23f50..b52429e 100644
+--- a/libraries/libmesosphere/source/svc/kern_svc_synchronization.cpp
++++ b/libraries/libmesosphere/source/svc/kern_svc_synchronization.cpp
+@@ -54,6 +54,8 @@ namespace ams::kern::svc {
+             R_THROW(svc::ResultInvalidHandle());
+         }
+ 
++        static s32 g_ipc_wait_trace_count = 0;
++
+         Result WaitSynchronizationImpl(int32_t *out_index, KSynchronizationObject **objs, int32_t num_handles, int64_t timeout_ns) {
+             /* Convert the timeout from nanoseconds to ticks. */
+             s64 timeout;
+@@ -88,7 +90,40 @@ namespace ams::kern::svc {
+                 R_TRY(user_handles.CopyArrayTo(handles, num_handles));
+ 
+                 /* Convert the handles to objects. */
+-                R_UNLESS(handle_table.GetMultipleObjects<KSynchronizationObject>(objs, handles, num_handles), svc::ResultInvalidHandle());
++                if (!handle_table.GetMultipleObjects<KSynchronizationObject>(objs, handles, num_handles)) {
++                    if (g_ipc_wait_trace_count < 4000) {
++                        const uint64_t wpid = GetCurrentProcess().GetProcessId();
++                        if (wpid == 83 || wpid == 86) {
++                            g_ipc_wait_trace_count++;
++                            MESOSPHERE_LOG("[nx2-trace] WFAIL pid=%llu n=%d to=%lld", static_cast<unsigned long long>(wpid), num_handles, static_cast<long long>(timeout_ns));
++                            for (int i = 0; i < num_handles && i < 6; ++i) {
++                                MESOSPHERE_LOG(" h=%x", static_cast<unsigned>(handles[i]));
++                                auto o = handle_table.GetObject<ams::kern::KAutoObject>(handles[i]);
++                                if (o.IsNotNull()) {
++                                    MESOSPHERE_LOG("(%s)", o.GetPointerUnsafe()->GetTypeName());
++                                } else {
++                                    MESOSPHERE_LOG("(null)");
++                                }
++                            }
++                            MESOSPHERE_LOG("\n");
++                        }
++                    }
++                    R_THROW(svc::ResultInvalidHandle());
++                }
++
++                /* NX2 diagnosis: name what a library-applet is waiting on. */
++                if (g_ipc_wait_trace_count < 4000) {
++                    const char *nm = GetCurrentProcess().GetName();
++                    const uint64_t wpid = GetCurrentProcess().GetProcessId();
++                    if (nm != nullptr && (wpid == 83 || wpid == 86 || nm[0] == 'L') && wpid != 82) {
++                        g_ipc_wait_trace_count++;
++                        MESOSPHERE_LOG("[nx2-trace] WAIT pid=%llu n=%d to=%lld", static_cast<unsigned long long>(GetCurrentProcess().GetProcessId()), num_handles, static_cast<long long>(timeout_ns));
++                        for (int i = 0; i < num_handles && i < 4; ++i) {
++                            MESOSPHERE_LOG(" h=%x o=%p", static_cast<unsigned>(handles[i]), (void*)objs[i]);
++                        }
++                        MESOSPHERE_LOG("\n");
++                    }
++                }
+             }
+ 
+             /* Ensure handles are closed when we're done. */
+diff --git a/libraries/libmesosphere/source/svc/kern_svc_thread.cpp b/libraries/libmesosphere/source/svc/kern_svc_thread.cpp
+index d0c3dc0..f479ac6 100644
+--- a/libraries/libmesosphere/source/svc/kern_svc_thread.cpp
++++ b/libraries/libmesosphere/source/svc/kern_svc_thread.cpp
+@@ -25,11 +25,19 @@ namespace ams::kern::svc {
+             return (0 <= core_id && core_id < static_cast<int32_t>(cpu::NumVirtualCores));
+         }
+ 
++        constexpr bool IsNx2Process(const KProcess &process) {
++            return (process.GetProgramId() >> 56) == 0x04;
++        }
++
+         Result CreateThread(ams::svc::Handle *out, ams::svc::ThreadFunc f, uintptr_t arg, uintptr_t stack_bottom, int32_t priority, int32_t core_id) {
+             /* Adjust core id, if it's the default magic. */
+             KProcess &process = GetCurrentProcess();
+             if (core_id == ams::svc::IdealCoreUseProcessValue) {
+                 core_id = process.GetIdealCoreId();
++            } else if constexpr (cpu::NumCores < 8) {
++                if (IsNx2Process(process) && core_id >= static_cast<int32_t>(cpu::NumCores) && core_id < 8) {
++                    core_id &= 3;
++                }
+             }
+ 
+             /* Validate arguments. */
+@@ -73,6 +81,10 @@ namespace ams::kern::svc {
+         }
+ 
+         Result StartThread(ams::svc::Handle thread_handle) {
++            static uint32_t s_startt_count = 0;
++            if (s_startt_count++ < 4000) {
++                MESOSPHERE_LOG("[nx2-trace] STARTT pid=%llu h=%x\n", static_cast<unsigned long long>(GetCurrentProcess().GetProcessId()), static_cast<unsigned int>(thread_handle));
++            }
+             /* Get the thread from its handle. */
+             KScopedAutoObject thread = GetCurrentProcess().GetHandleTable().GetObject<KThread>(thread_handle);
+             R_UNLESS(thread.IsNotNull(), svc::ResultInvalidHandle());
+@@ -87,6 +99,10 @@ namespace ams::kern::svc {
+         }
+ 
+         void SleepThread(int64_t ns) {
++            static uint32_t s_sleep_count = 0;
++            if (s_sleep_count++ < 600) {
++                MESOSPHERE_LOG("[nx2-trace] SLEEP pid=%llu ns=%lld\n", static_cast<unsigned long long>(GetCurrentProcess().GetProcessId()), static_cast<long long>(ns));
++            }
+             /* When the input tick is positive, sleep. */
+             if (AMS_LIKELY(ns > 0)) {
+                 /* Convert the timeout from nanoseconds to ticks. */
+@@ -171,8 +187,21 @@ namespace ams::kern::svc {
+                 core_id       = GetCurrentProcess().GetIdealCoreId();
+                 affinity_mask = (1ul << core_id);
+             } else {
++                const KProcess &process = GetCurrentProcess();
++                const u64 process_core_mask = process.GetCoreMask();
++                if constexpr (cpu::NumCores < 8) {
++                    if (IsNx2Process(process)) {
++                        const u64 folded = (affinity_mask & 0x0FULL) | ((affinity_mask >> 4) & 0x0FULL);
++                        if ((affinity_mask & ~0xFFULL) == 0 && folded != 0) {
++                            affinity_mask = folded;
++                        }
++                        if (core_id >= static_cast<int32_t>(cpu::NumVirtualCores) && core_id < 8) {
++                            core_id &= 3;
++                        }
++                    }
++                }
++
+                 /* Validate the affinity mask. */
+-                const u64 process_core_mask = GetCurrentProcess().GetCoreMask();
+                 R_UNLESS((affinity_mask | process_core_mask) == process_core_mask, svc::ResultInvalidCoreId());
+                 R_UNLESS(affinity_mask != 0,                                       svc::ResultInvalidCombination());
+ 
+diff --git a/libraries/libvapours/include/vapours/svc/board/qemu/virt/svc_hardware_constants.hpp b/libraries/libvapours/include/vapours/svc/board/qemu/virt/svc_hardware_constants.hpp
+index 5160803..ab93ec0 100644
+--- a/libraries/libvapours/include/vapours/svc/board/qemu/virt/svc_hardware_constants.hpp
++++ b/libraries/libvapours/include/vapours/svc/board/qemu/virt/svc_hardware_constants.hpp
+@@ -18,6 +18,6 @@
+ 
+ namespace ams::svc::board::qemu::virt {
+ 
+-    constexpr inline const s64 TicksPerSecond = 19'200'000;
++    constexpr inline const s64 TicksPerSecond = 62'500'000;
+ 
+ }
+diff --git a/libraries/libvapours/include/vapours/svc/svc_definition_macro.hpp b/libraries/libvapours/include/vapours/svc/svc_definition_macro.hpp
+index 7e4121a..29e01f4 100644
+--- a/libraries/libvapours/include/vapours/svc/svc_definition_macro.hpp
++++ b/libraries/libvapours/include/vapours/svc/svc_definition_macro.hpp
+@@ -141,6 +141,7 @@
+     HANDLER(0x7D, Result,  CreateResourceLimit,            OUTPUT(::ams::svc::Handle, out_handle))                                                                                                                                                                                                                     \
+     HANDLER(0x7E, Result,  SetResourceLimitLimitValue,     INPUT(::ams::svc::Handle, resource_limit_handle), INPUT(::ams::svc::LimitableResource, which), INPUT(int64_t, limit_value))                                                                                                                                 \
+     HANDLER(0x7F, void,    CallSecureMonitor,              OUTPUT(::ams::svc::NAMESPACE::SecureMonitorArguments, args))                                                                                                                                                                                                \
++    HANDLER(0x80, Result,  SetMemoryAttributeEx,           INPUT(::ams::svc::Address, address), INPUT(::ams::svc::Size, size), INPUT(uint32_t, mask), INPUT(uint32_t, attr))                                                                                                                                             \
+                                                                                                                                                                                                                                                                                                                        \
+     HANDLER(0x90, Result,  MapInsecurePhysicalMemory,      INPUT(::ams::svc::Address, address), INPUT(::ams::svc::Size, size))                                                                                                                                                                                         \
+     HANDLER(0x91, Result,  UnmapInsecurePhysicalMemory,    INPUT(::ams::svc::Address, address), INPUT(::ams::svc::Size, size))                                                                                                                                                                                         \
+diff --git a/mesosphere/kernel/source/arch/arm64/init/start.s b/mesosphere/kernel/source/arch/arm64/init/start.s
+index ad483ff..28c73b2 100644
+--- a/mesosphere/kernel/source/arch/arm64/init/start.s
++++ b/mesosphere/kernel/source/arch/arm64/init/start.s
+@@ -14,6 +14,7 @@
+  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+  */
+ #include <mesosphere/kern_select_assembly_offsets.h>
++#include <mesosphere/arch/arm64/kern_assembly_macros.h>
+ 
+ /* For some reason GAS doesn't know about it, even with .cpu cortex-a57 */
+ #define cpuactlr_el1 s3_1_c15_c2_0
+@@ -371,9 +372,17 @@ _ZN3ams4kern4init16JumpFromEL2ToEL1Ev:
+ 
+ 2:
+     /* HCR_EL2: */
+-    /*  - RW = 1 (el1 is aarch64) */
+-    mov x0, #0x80000000
+-    msr hcr_el2, x0
++    /*  - RW  = 1 (el1 is aarch64) */
++    /*  - APK = 1 (bit 40, PAuth key registers) */
++    /*  - API = 1 (bit 41, PAuth instructions) */
++    mov  x0, #0x80000000
++    movk x0, #0x0300, lsl #32
++    msr  hcr_el2, x0
++
++    /* Allow EL1/EL0 generic timer access cleanly. */
++    mov  x0, #0x3
++    msr  cnthctl_el2, x0
++    msr  cntvoff_el2, xzr
+ 
+     /* SCTLR_EL1: */
+     /*  - EOS = 1 */
+diff --git a/mesosphere/kernel_ldr/kernel_ldr.ld b/mesosphere/kernel_ldr/kernel_ldr.ld
+index 26802a6..7206828 100644
+--- a/mesosphere/kernel_ldr/kernel_ldr.ld
++++ b/mesosphere/kernel_ldr/kernel_ldr.ld
+@@ -142,6 +142,7 @@ SECTIONS
+ 	{
+ 		*(.data .data.* .gnu.linkonce.d.*)
+ 		SORT(CONSTRUCTORS)
++		. = ALIGN(8);
+ 	} :krnlldr
+ 
+ 	__bss_start__ = .;
